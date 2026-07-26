@@ -22,7 +22,7 @@ pytest
 ```
 
 ## Examples
-These probably need at least python 2.7 and a (non-ancient) numpy and scipy. 
+These need Python 3.10 or newer and SciPy 1.15 or newer (installed automatically by `pip install .`), plus matplotlib for the plots.
 
 ### Realise a spherical field with a given power spectrum
     
