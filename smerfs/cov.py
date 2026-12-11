@@ -2,8 +2,8 @@
 Optimised covariance and cross-covariance
 """
 from __future__ import print_function, division, unicode_literals, absolute_import
-from .lib import chyp_c, update_cov
-from numpy import sqrt, complex128, float64, pi, sin, roots, unique, real, zeros, shape, empty, empty_like, ones, power
+from .lib import chyp_c, hyp2f1_conical, update_cov
+from numpy import sqrt, complex128, float64, pi, sin, cosh, roots, unique, real, zeros, shape, empty, empty_like, ones, power
 import numpy as np
 
 def lam_from_llp1(llp1):
@@ -52,7 +52,13 @@ def partial_decomposition(coeffs):
     return a, b
 
 def cov_covar(zpts, m_max, coeffs, log=None):
-    """ Find the covariance and cross covariance matrices for the zpts """
+    """
+    Find the covariance and cross covariance matrices for the zpts
+
+    Real roots l(l+1) < -1/4 correspond to conical Legendre functions, i.e.
+    l = -1/2 + i tau, and use hyp2f1_conical. This raises an exception on
+    overflow, for tau >~ 226 when zpts approach the poles.
+    """
     if all(zpts[:-1] > zpts[1:]):
         print('In reverse order to normal (increasing z)', file=log)
         print('Call the function and reverse', file=log)
@@ -102,12 +108,22 @@ def cov_covar(zpts, m_max, coeffs, log=None):
 
 
 #        print('Hypergeometric funcn calc', file=log)
-        for m in range(m_max+M+1):
-            F[m] = chyp_c(llp1, m, x)
-            H[m] = chyp_c(llp1, m, y)
+        if llp1.imag == 0 and llp1.real < -0.25:
+            # Conical. chyp_c loses all precision here for large tau, due to
+            # cancellation in its expansion about 1 (i.e. near the poles).
+            # See analytic_cov for why the comparison with 0 is exact.
+            tau = sqrt(-0.25 - llp1.real)
+            for m in range(m_max+M+1):
+                F[m] = hyp2f1_conical(tau, m, x)
+                H[m] = hyp2f1_conical(tau, m, y)
+            sin_pi_lam = -cosh(pi * tau) # real, for lam = -1/2 + i tau
+        else:
+            for m in range(m_max+M+1):
+                F[m] = chyp_c(llp1, m, x)
+                H[m] = chyp_c(llp1, m, y)
+            sin_pi_lam = sin(lam_from_llp1(llp1)*pi)
 
-
-        norm = -(0.25/pi) * ai * pi / sin(lam_from_llp1(llp1)*pi)
+        norm = -(0.25/pi) * ai * pi / sin_pi_lam
 
 #        print('Putting into matrix in C', file=log)
         update_cov(tau_p, eta_ratio, norm, llp1, F, H, cov, cross_cov)

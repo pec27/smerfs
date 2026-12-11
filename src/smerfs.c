@@ -349,7 +349,7 @@ int hyp2f1_conical(const double tau, const int m, const int nz, const double *zv
     out - array of real outputs
 
     return 0 on success, 1 on failure (z outside [0,1), or a non-finite
-    result e.g. overflow for tau >~ 350)
+    result e.g. overflow for tau >~ 226 as z -> 1)
    */
   int i;
   const double llp1 = -(0.25 + tau*tau);

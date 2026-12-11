@@ -236,7 +236,8 @@ def hyp2f1_conical(tau, m, z):
             Supported for tau < 150, with relative accuracy ~1e-11
             (tau <~ 30) to ~1e-10 (tau ~ 100), worst for small m near
             z = 1 - 10/tau^2 where it switches between methods.
-            Overflows for tau >~ 350.
+            Overflows for tau >~ 226 as z -> 1 (F ~ exp(pi tau)), later for
+            smaller z, e.g. tau >~ 450 at z = 0.5.
     """
     lib = initlib()
     z = require(z, dtype=float64, requirements=[c_contig]) # not allowed array slices etc
