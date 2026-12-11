@@ -7,7 +7,6 @@ from smerfs import chyp_c, hyp2f1_conical
 # smerfs uses z = (1 -+ cos theta)/2 in [0,1]. Points either side of the
 # switch to the psi-expansion (z >= 0.75)
 ZPTS = np.array([0.0, 0.1, 0.4, 0.7, 0.8, 0.9, 0.95, 0.99, 0.999])
-# NB accuracy degrades for tau >~ 20 (as for chyp_c), so not tested there yet
 CASES = [(tau, m) for tau in (0.0, 0.3, 1.0, 5.0, 10.0) for m in (0, 1, 3, 10, 25)]
 
 def test_conical_real_dtype():
@@ -23,7 +22,17 @@ def test_conical_matches_chyp_c():
         g = chyp_c(complex(-(0.25 + tau*tau), 0.0), m, ZPTS).real
         err = np.max(np.abs(f - g) / np.abs(g))
         print('tau=%.2f m=%d max rel err vs chyp_c %.2e' % (tau, m, err))
-        assert err < 1e-14
+        # Identical for tau^2 < 10, otherwise hyp2f1_conical uses the direct series
+        # at some z where chyp_c uses the psi-expansion
+        assert err < 1e-12
+
+def test_conical_domain():
+    """ z outside [0,1) (or NaN), or overflow, raise rather than hang or return garbage """
+    for z in (-1.0, -0.5, -1e-300, 1.0, 1.5, np.nan, np.inf):
+        with pytest.raises(Exception):
+            hyp2f1_conical(2.0, 0, np.array([0.5, z]))
+    with pytest.raises(Exception):
+        hyp2f1_conical(400.0, 0, np.array([0.99])) # F ~ 1e510
 
 def test_conical_symmetric_in_tau():
     """ F(1/2-i tau, 1/2+i tau; 1+m; z) is even in tau """
@@ -66,3 +75,36 @@ def test_conical_mpmath():
         err = np.max(np.abs(f - ref) / np.abs(ref))
         print('tau=%.2f m=%d max rel err vs mpmath %.2e' % (tau, m, err))
         assert err < 1e-10
+
+# Large tau (short correlation lengths), supported for tau < 150. F grows like ~exp(2 tau sqrt(z)),
+# reaching ~1e130 at tau=100
+TAU_LARGE = 100.0
+M_LARGE = (0, 1, 3, 10, 25, 50, 100, 200)
+
+def _mpmath_conical(mp, tau, m, zpts):
+    return np.array([float(mp.re(mp.hyp2f1(0.5 - 1j*tau, 0.5 + 1j*tau, 1 + m, z))) for z in zpts])
+
+def test_conical_tau100_series():
+    """ tau=100 against mpmath for z < 0.75, where the direct series is always used """
+    mp = pytest.importorskip('mpmath')
+    zpts = np.array([0.0, 1e-4, 1e-3, 0.01, 0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.74])
+    for m in M_LARGE:
+        f = hyp2f1_conical(TAU_LARGE, m, zpts)
+        ref = _mpmath_conical(mp, TAU_LARGE, m, zpts)
+        err = np.max(np.abs(f - ref) / np.abs(ref))
+        print('tau=%.0f m=%d max rel err vs mpmath %.2e' % (TAU_LARGE, m, err))
+        assert err < 1e-11
+
+def test_conical_tau100_near_one():
+    """
+    tau=100 against mpmath for 0.75 <= z < 1, either side of the switch to
+    the psi-expansion at tau^2 (1-z) = 10, i.e. z = 0.999
+    """
+    mp = pytest.importorskip('mpmath')
+    zpts = np.array([0.76, 0.8, 0.85, 0.9, 0.95, 0.99, 0.998, 0.9989, 0.9991, 0.9999, 0.99999])
+    for m in M_LARGE:
+        f = hyp2f1_conical(TAU_LARGE, m, zpts)
+        ref = _mpmath_conical(mp, TAU_LARGE, m, zpts)
+        err = np.max(np.abs(f - ref) / np.abs(ref))
+        print('tau=%.0f m=%d max rel err vs mpmath %.2e' % (TAU_LARGE, m, err))
+        assert err < 2e-10 # worst ~1e-10 at the switch for m=0

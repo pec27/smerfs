@@ -225,16 +225,18 @@ def hyp2f1_conical(tau, m, z):
     m    - nonnegative integer
     z    - array of reals in [0, 1)
 
-    and returns array of results (float64) of the same size as z. This is
+    and returns array of results (float64) of the same size as z. Raises
+    an exception for z outside [0, 1) or a non-finite result. This is
     real since the upper parameters are complex conjugates, and equals
     chyp_c(-(0.25+tau*tau), m, z).real
 
     Notes - This is used in the evaluation of conical (Mehler) functions
             P^{-m}_{-1/2+i tau}, i.e. the Legendre functions for
             lam(lam+1) < -1/4
-            Accuracy ~1e-12 for tau <~ 10, degrading for larger tau
-            (catastrophic cancellation, as for chyp_c). For z < 0 this
-            happens at much smaller tau.
+            Supported for tau < 150, with relative accuracy ~1e-11
+            (tau <~ 30) to ~1e-10 (tau ~ 100), worst for small m near
+            z = 1 - 10/tau^2 where it switches between methods.
+            Overflows for tau >~ 350.
     """
     lib = initlib()
     z = require(z, dtype=float64, requirements=[c_contig]) # not allowed array slices etc

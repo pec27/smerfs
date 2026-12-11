@@ -278,6 +278,14 @@ int hyp_llp1(const double llp1_real, const double llp1_imag, const int m, const 
 
   return 0;
 }
+/*
+  Conical case: only use the psi-expansion near z=1 if tau^2 (1-z) is below
+  this, otherwise its terms grow ~ (tau^2 (1-z))^n / n!^2 before converging
+  and the real part is lost to cancellation. The direct series has positive
+  terms (no cancellation) and needs ~30 tau^2/CONICAL_PSI_MAX terms here.
+*/
+#define CONICAL_PSI_MAX 10.0
+
 static double hyp2f1_conical_direct(const double tau, const int m, const double z)
 {
  /*
@@ -287,35 +295,36 @@ static double hyp2f1_conical_direct(const double tau, const int m, const double 
 
     hyp2f1(1/2 - i tau, 1/2 + i tau, 1+m, z)
 
-    Using the series definition (i.e. converges fast for 0 <= z <= 0.5),
-    in real arithmetic since (a+q)(b+q) = q(q+1) + 1/4 + tau^2 is real.
+    Using the series definition, in real arithmetic since
+    (a+q)(b+q) = q(q+1) + 1/4 + tau^2 is real.
     tau - real
     m - an integer >= 0
-    z - real value
+    z - real value in [0,1)
 
-    Returns NAN if the series fails to converge.
+    For z in [0,1) all terms are positive and their ratio tends to z, so the
+    series always converges (no iteration limit needed), taking
+    ~ tau/sqrt(1-z) + 30/(1-z) terms.
+
+    Returns NAN for z outside [0,1) (or NaN), +inf on overflow.
  */
 
   const double ab = 0.25 + tau*tau;
   double term, res;
   int q;
 
+  if (!((z >= 0.0) && (z < 1.0)))
+    return NAN;
+
   term = 1.0;
   res = term;
   q = 1;
 
   do {
-    term *= z * ((q*(q-1) + ab) / (q*(m+q)));
+    term *= z * (((double)q*(q-1) + ab) / ((double)q*(m+q))); // double since q may exceed sqrt(INT_MAX)
     res += term;
     q++;
-  } while ((fabs(term) > fabs(res * EPS)) && (q<MAX_ITERATIONS));
-  if (q==MAX_ITERATIONS)
-    {
-#ifdef DEBUG
-      printf("Too many iterations (%d) at z=%f for m=%d, tau=%f\n", MAX_ITERATIONS, (float)z, m, (float)tau);
-#endif
-      return NAN;
-    }
+  } while (term > res * EPS);
+
   return res;
 
 }
@@ -328,21 +337,28 @@ int hyp2f1_conical(const double tau, const int m, const int nz, const double *zv
     hyp2f1(1/2 - i tau, 1/2 + i tau, 1+m, z)
 
     which is real for real tau and z (the upper parameters are conjugate).
-    Same method as hyp_llp1 with l(l+1) = -(1/4 + tau^2): the small-z series
+    Same method as hyp_llp1 with l(l+1) = -(1/4 + tau^2), except the psi
+    expansion is also restricted to tau^2 (1-z) < CONICAL_PSI_MAX. The series
     is done in real arithmetic (hyp2f1_conical_direct), and for the psi
     expansion only the real part is kept (the imaginary part is rounding
     error only).
 
     tau - a real scalar
     m - an integer >= 0
-    z - array of values to calculate for (real)
+    z - array of values to calculate for, real in [0,1)
     out - array of real outputs
 
-    return 0 on success, 1 on failure (too many iterations)
+    return 0 on success, 1 on failure (z outside [0,1), or a non-finite
+    result e.g. overflow for tau >~ 350)
    */
   int i;
   const double llp1 = -(0.25 + tau*tau);
   const double complex l = -0.5 + I * fabs(tau);
+
+  // Check the domain first (also rejects NaN)
+  for (i=0; i<nz; ++i)
+    if (!((zvals[i] >= 0.0) && (zvals[i] < 1.0)))
+      return 1;
 
   const double alpha = (m+1)*(m+1)/fabs(llp1); // Determines ratio of coefficients
   double zcrit = 1.0 - 0.125*alpha; // When to turnover to psi-expansion
@@ -356,14 +372,13 @@ int hyp2f1_conical(const double tau, const int m, const int nz, const double *zv
 
   for (i=0; i<nz; ++i)
     {
-      if (zvals[i] < zcrit)
-	{
-	  out[i] = hyp2f1_conical_direct(tau, m, zvals[i]); // Series definition for small z
-	  if (isnan(out[i]))
-	    return 1;
-	}
+      if ((zvals[i] < zcrit) || (tau*tau*(1.0-zvals[i]) > CONICAL_PSI_MAX))
+	out[i] = hyp2f1_conical_direct(tau, m, zvals[i]); // Series definition (all terms positive)
       else
 	out[i] = creal(hyp_lmz(l, m, zvals[i], gamma_ratio0, psi0)); // Psi series expansion when z close to 1
+
+      if (!isfinite(out[i]))
+	return 1;
     }
 
   return 0;
