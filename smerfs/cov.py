@@ -2,8 +2,7 @@
 Optimised covariance and cross-covariance
 """
 from __future__ import print_function, division, unicode_literals, absolute_import
-from . import chyp_c
-from .lib import update_cov
+from .lib import chyp_c, update_cov
 from numpy import sqrt, complex128, float64, pi, sin, roots, unique, real, zeros, shape, empty, empty_like, ones, power
 import numpy as np
 
