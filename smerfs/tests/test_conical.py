@@ -1,0 +1,68 @@
+""" testing the conical (lam = -1/2 + i tau) hypergeometric function """
+from __future__ import print_function, division, unicode_literals, absolute_import
+import numpy as np
+import pytest
+from smerfs import chyp_c, hyp2f1_conical
+
+# smerfs uses z = (1 -+ cos theta)/2 in [0,1]. Points either side of the
+# switch to the psi-expansion (z >= 0.75)
+ZPTS = np.array([0.0, 0.1, 0.4, 0.7, 0.8, 0.9, 0.95, 0.99, 0.999])
+# NB accuracy degrades for tau >~ 20 (as for chyp_c), so not tested there yet
+CASES = [(tau, m) for tau in (0.0, 0.3, 1.0, 5.0, 10.0) for m in (0, 1, 3, 10, 25)]
+
+def test_conical_real_dtype():
+    """ Output is real, same shape as z """
+    f = hyp2f1_conical(2.0, 3, ZPTS)
+    assert f.dtype == np.float64
+    assert f.shape == ZPTS.shape
+
+def test_conical_matches_chyp_c():
+    """ Same as the real part of the general function at lam(lam+1) = -(1/4+tau^2) """
+    for tau, m in CASES:
+        f = hyp2f1_conical(tau, m, ZPTS)
+        g = chyp_c(complex(-(0.25 + tau*tau), 0.0), m, ZPTS).real
+        err = np.max(np.abs(f - g) / np.abs(g))
+        print('tau=%.2f m=%d max rel err vs chyp_c %.2e' % (tau, m, err))
+        assert err < 1e-14
+
+def test_conical_symmetric_in_tau():
+    """ F(1/2-i tau, 1/2+i tau; 1+m; z) is even in tau """
+    for tau, m in CASES:
+        assert np.array_equal(hyp2f1_conical(tau, m, ZPTS), hyp2f1_conical(-tau, m, ZPTS))
+
+def test_conical_small_z():
+    """ Leading terms of the series, F = 1 + ab z/c + O(z^2), ab = 1/4 + tau^2 """
+    z = np.array([0.0, 1e-12, 1e-10])
+    for tau, m in CASES:
+        f = hyp2f1_conical(tau, m, z)
+        expected = 1.0 + (0.25 + tau*tau) * z / (1.0 + m)
+        assert np.max(np.abs(f - expected)) < 1e-14
+
+def test_conical_contiguous():
+    """
+    Gauss contiguous relation in c (DLMF 15.5.18) with a+b=1, c=1+m:
+    c(c-1)(z-1) F(c-1) + c(c-1-(2c-2)z) F(c) + (c^2 - c + ab) z F(c+1) = 0
+    """
+    ab = lambda tau: 0.25 + tau*tau
+    for tau, m in CASES:
+        if m == 0:
+            continue
+        c = 1.0 + m
+        Fm, F0, Fp = [hyp2f1_conical(tau, k, ZPTS) for k in (m-1, m, m+1)]
+        t1 = c*(c-1)*(ZPTS-1)*Fm
+        t2 = c*(c-1-(2*c-2)*ZPTS)*F0
+        t3 = (c*c - c + ab(tau))*ZPTS*Fp
+        scale = np.abs(t1) + np.abs(t2) + np.abs(t3)
+        err = np.max(np.abs(t1 + t2 + t3) / scale)
+        print('tau=%.2f m=%d contiguous residual %.2e' % (tau, m, err))
+        assert err < 1e-11
+
+def test_conical_mpmath():
+    """ Against mpmath's arbitrary precision hyp2f1 (skipped if mpmath unavailable) """
+    mp = pytest.importorskip('mpmath')
+    for tau, m in CASES:
+        f = hyp2f1_conical(tau, m, ZPTS)
+        ref = np.array([float(mp.re(mp.hyp2f1(0.5 - 1j*tau, 0.5 + 1j*tau, 1 + m, z))) for z in ZPTS])
+        err = np.max(np.abs(f - ref) / np.abs(ref))
+        print('tau=%.2f m=%d max rel err vs mpmath %.2e' % (tau, m, err))
+        assert err < 1e-10

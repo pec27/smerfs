@@ -36,6 +36,12 @@ def initlib():
     func.restype = ctypes.c_int
     func.argtypes = [ctypes.c_double, ctypes.c_double, ctypes.c_int, ctypes.c_int, ndpointer(ctypes.c_double, flags=c_contig), ndpointer(complex128, flags=c_contig)]
 
+    # Conical case of the above, l = -1/2 + i tau (real output)
+    # int hyp2f1_conical(const double tau, const int m, const int nz, const double *zvals, double *out)
+    func = _libsmerfs.hyp2f1_conical
+    func.restype = ctypes.c_int
+    func.argtypes = [ctypes.c_double, ctypes.c_int, ctypes.c_int, ndpointer(ctypes.c_double, flags=c_contig), ndpointer(float64, flags=c_contig)]
+
     # Invert many small symmetric matrices
     # int inverse(const int N, const int M, const double *restrict matrices, double *restrict out)
     func = _libsmerfs.inverse
@@ -205,5 +211,38 @@ def chyp_c(llp1, m, z):
 
     return out
 
+def hyp2f1_conical(tau, m, z):
+    """
+    Calculates the Gauss hypergeometric function for the conical case
+    lam = -1/2 + i tau,
 
+     F (1/2 - i tau, 1/2 + i tau; 1+m; z)
+    2 1
+
+    with arguments
+
+    tau  - real scalar
+    m    - nonnegative integer
+    z    - array of reals in [0, 1)
+
+    and returns array of results (float64) of the same size as z. This is
+    real since the upper parameters are complex conjugates, and equals
+    chyp_c(-(0.25+tau*tau), m, z).real
+
+    Notes - This is used in the evaluation of conical (Mehler) functions
+            P^{-m}_{-1/2+i tau}, i.e. the Legendre functions for
+            lam(lam+1) < -1/4
+            Accuracy ~1e-12 for tau <~ 10, degrading for larger tau
+            (catastrophic cancellation, as for chyp_c). For z < 0 this
+            happens at much smaller tau.
+    """
+    lib = initlib()
+    z = require(z, dtype=float64, requirements=[c_contig]) # not allowed array slices etc
+
+    out = empty(z.size, dtype=float64)
+    res = lib.hyp2f1_conical(float(tau), m, z.size, z, out)
+    if res != 0:
+        raise Exception('libsmerfs could not calculate hypergeometric function!')
+
+    return out
 

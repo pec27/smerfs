@@ -278,3 +278,93 @@ int hyp_llp1(const double llp1_real, const double llp1_imag, const int m, const 
 
   return 0;
 }
+static double hyp2f1_conical_direct(const double tau, const int m, const double z)
+{
+ /*
+
+    Return the value of the Gauss hypergeometric function (2F1) for the
+    conical case
+
+    hyp2f1(1/2 - i tau, 1/2 + i tau, 1+m, z)
+
+    Using the series definition (i.e. converges fast for 0 <= z <= 0.5),
+    in real arithmetic since (a+q)(b+q) = q(q+1) + 1/4 + tau^2 is real.
+    tau - real
+    m - an integer >= 0
+    z - real value
+
+    Returns NAN if the series fails to converge.
+ */
+
+  const double ab = 0.25 + tau*tau;
+  double term, res;
+  int q;
+
+  term = 1.0;
+  res = term;
+  q = 1;
+
+  do {
+    term *= z * ((q*(q-1) + ab) / (q*(m+q)));
+    res += term;
+    q++;
+  } while ((fabs(term) > fabs(res * EPS)) && (q<MAX_ITERATIONS));
+  if (q==MAX_ITERATIONS)
+    {
+#ifdef DEBUG
+      printf("Too many iterations (%d) at z=%f for m=%d, tau=%f\n", MAX_ITERATIONS, (float)z, m, (float)tau);
+#endif
+      return NAN;
+    }
+  return res;
+
+}
+int hyp2f1_conical(const double tau, const int m, const int nz, const double *zvals, double *out)
+{
+  /*
+    Return the value of the Gauss hypergeometric function (2F1) for the
+    conical case l = -1/2 + i tau,
+
+    hyp2f1(1/2 - i tau, 1/2 + i tau, 1+m, z)
+
+    which is real for real tau and z (the upper parameters are conjugate).
+    Same method as hyp_llp1 with l(l+1) = -(1/4 + tau^2): the small-z series
+    is done in real arithmetic (hyp2f1_conical_direct), and for the psi
+    expansion only the real part is kept (the imaginary part is rounding
+    error only).
+
+    tau - a real scalar
+    m - an integer >= 0
+    z - array of values to calculate for (real)
+    out - array of real outputs
+
+    return 0 on success, 1 on failure (too many iterations)
+   */
+  int i;
+  const double llp1 = -(0.25 + tau*tau);
+  const double complex l = -0.5 + I * fabs(tau);
+
+  const double alpha = (m+1)*(m+1)/fabs(llp1); // Determines ratio of coefficients
+  double zcrit = 1.0 - 0.125*alpha; // When to turnover to psi-expansion
+  if (alpha>10) zcrit=0.99;
+  if (zcrit>0.99) zcrit=0.99;
+  if (zcrit<0.75) zcrit = 0.75;
+
+  // Cache some values for use with hyp_lmz
+  const double complex gamma_ratio0 = m>0 ? gamma_ratio(l,m) : 0.0; // NB gamma ratio unused (below) for m==0
+  const double complex psi0 = cpsi(1) + cpsi(1+m) - cpsi(m-l) -  cpsi(m+l+1);
+
+  for (i=0; i<nz; ++i)
+    {
+      if (zvals[i] < zcrit)
+	{
+	  out[i] = hyp2f1_conical_direct(tau, m, zvals[i]); // Series definition for small z
+	  if (isnan(out[i]))
+	    return 1;
+	}
+      else
+	out[i] = creal(hyp_lmz(l, m, zvals[i], gamma_ratio0, psi0)); // Psi series expansion when z close to 1
+    }
+
+  return 0;
+}
