@@ -7,8 +7,9 @@ from numpy import float64, arange, pi, cos, sin, empty, transpose, isfinite, \
 from time import time
 from numpy.linalg import cholesky, inv, LinAlgError, det, eigvalsh
 from scipy.linalg.lapack import dpotri
+import numpy as np
 from .cov import cov_covar
-from .lib import inv_sym, cho, state_space
+from .lib import inv_sym, cho, state_space, StateSpaceError
 
 def _state_space_innovations(cov00, cov11, cov10):
     """
@@ -67,6 +68,46 @@ def _state_space_innovations_all(cov, cross_cov, default_c=True):
 
     return trans, innov
     
+def _log_state_space_failure(err, m, z_pts, cov, cross_cov, msize, log=None):
+    """
+    Print the matrices involved in a StateSpaceError (to log, or stdout if
+    None), i.e. for the step z[i-1] -> z[i]
+    """
+    i = err.index
+    with np.printoptions(precision=6, linewidth=120):
+        print('State space failure at m=%d (msize=%d, nphi=%d): %s' % (m, msize, 2*msize-2, err.KINDS.get(err.kind, err.kind)), file=log)
+
+        def describe(name, A):
+            print(name, file=log)
+            print(A, file=log)
+            if not np.isfinite(A).all():
+                print('  (contains non-finite values)', file=log)
+                return
+            sym = 0.5*(A + A.T)
+            ev = eigvalsh(sym)
+            # Asymmetry in correlation units, |A_ij - A_ji| / sqrt(A_ii A_jj)
+            d = np.sqrt(np.abs(np.diag(A)))
+            asym = (np.abs(A - A.T) / np.maximum(np.outer(d, d), 1e-300)).max()
+            print('  eigenvalues of symmetric part', ev, ' max asymmetry |A_ij-A_ji|/sqrt(A_ii A_jj) %.2e' % asym, file=log)
+
+        if i == 0:
+            print('First point z[0]=%.10f (theta=%.6g rad)' % (z_pts[0], np.arccos(z_pts[0])), file=log)
+            describe('Covariance z[0]', cov[0])
+            return
+
+        print('Step z[%d]=%.10f -> z[%d]=%.10f (of %d), theta %.6g -> %.6g rad' %
+              (i-1, z_pts[i-1], i, z_pts[i], len(z_pts)-1, np.arccos(z_pts[i-1]), np.arccos(z_pts[i])), file=log)
+        describe('Covariance z[%d]' % (i-1), cov[i-1])
+        describe('Covariance z[%d]' % i, cov[i])
+        print('Cross-covariance z[%d],z[%d]' % (i, i-1), file=log)
+        print(cross_cov[i-1], file=log)
+        if err.kind != 1 and np.isfinite(cov[i-1]).all():
+            # Innovation matrix as built in C (from the upper triangles)
+            C0 = np.triu(cov[i-1]) + np.triu(cov[i-1], 1).T
+            C1 = np.triu(cov[i]) + np.triu(cov[i], 1).T
+            T = np.dot(cross_cov[i-1], inv(C0))
+            describe('Innovation matrix (cov[%d] - T cross^T)' % i, C1 - np.dot(T, cross_cov[i-1].T))
+
 def gm_walkz(nz, msize, coeffs, dtype=float64, log=None):
     """ 
     construct a filter for mode m as it walks down z in zpts, i.e.
@@ -108,21 +149,9 @@ def gm_walkz(nz, msize, coeffs, dtype=float64, log=None):
 
         try:
             tran, innov = _state_space_innovations_all(cov, cross_cov)
-        except LinAlgError as err:
-            # Must have failed the Cholesky (or inversion) of one of the matrices
-            for i in range(len(cross_cov)):
-                
-                try:
-                    _state_space_innovations(cov[i], cov[i+1], cross_cov[i])
-                except LinAlgError:
-                    print('At m=%d, z[%d]=%f -> z[%d]=%f (of %d), failed to perform cholesky decomposition of matrix'%(m,i,z_pts[i], i+1,z_pts[i+1],len(cross_cov)))
-                    print('Covariance 0\n',cov[i])
-                    print('Covariance 1\n',cov[i+1])
-                    print('Cross\n', cross_cov[i])
-                    print('Number of phi points (%d)'%(2*msize-2))
-                    raise
-            print('Exception when constructing all state-space: {0}'.format(err), file=log)
-            raise Exception('Failure in array of matrices but not individually. This should never happen.')
+        except StateSpaceError as err:
+            # C code tells us which step failed and why
+            _log_state_space_failure(err, m, z_pts, cov, cross_cov, msize, log)
             raise
         innovs[m] = innov
         trans[m] = tran

@@ -73,12 +73,13 @@ def initlib():
     # State space for 2x2 and 3x3 matrices
     # int state_space(const int N, const int M, 
     #		const double *restrict cross_cov, const double *restrict cov, 
-    #		double *restrict innov, double *restrict trans)
+    #		double *restrict innov, double *restrict trans, int *restrict fail_kind)
     func = _libsmerfs.state_space
     func.restype = ctypes.c_int
     func.argtypes = [ctypes.c_int, ctypes.c_int, 
                      ndpointer(float64, flags=c_contig), ndpointer(float64, flags=c_contig), 
-                     ndpointer(float64, flags=c_contig), ndpointer(float64, flags=c_contig)]
+                     ndpointer(float64, flags=c_contig), ndpointer(float64, flags=c_contig),
+                     ctypes.POINTER(ctypes.c_int)]
 
 
 
@@ -103,6 +104,20 @@ def zigg(n_wanted, r_int):
     # return the random normals (or as many as I could make with these integers)
     return out[:(n_wanted-todo)]
 
+class StateSpaceError(LinAlgError):
+    """
+    Failure in state_space at point index (0 for the first covariance,
+    otherwise the step index-1 -> index), with kind one of KINDS
+    """
+    KINDS = {1: 'non-finite covariance or cross-covariance',
+             2: 'covariance not positive definite (cannot invert)',
+             3: 'innovation matrix not positive definite (Cholesky failed)'}
+
+    def __init__(self, index, kind):
+        self.index = index
+        self.kind = kind
+        LinAlgError.__init__(self, '%s at matrix (%d)' % (self.KINDS.get(kind, 'unknown failure %d' % kind), index))
+
 def state_space(cross_cov, cov):
     N,M = cov.shape[:2]
     assert(M in (2,3))
@@ -115,12 +130,13 @@ def state_space(cross_cov, cov):
     trans = empty_like(cross_cov)
     innov = empty_like(cov)
     lib = initlib()
-    res = lib.state_space(N,M,cc, cv, innov, trans)
+    fail_kind = ctypes.c_int(0)
+    res = lib.state_space(N,M,cc, cv, innov, trans, ctypes.byref(fail_kind))
 
     if res==-1:
         raise Exception('Matrix size %d not supported'%M)
     if res>0:
-        raise LinAlgError('Inverse or cholesky proplem at matrix (%d)'%(res-1))
+        raise StateSpaceError(res-1, fail_kind.value)
 
     assert(res==0)
     return innov, trans

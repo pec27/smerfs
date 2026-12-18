@@ -56,8 +56,8 @@ static inline int cholesky22(const double a11, const double a12, const double a2
   // Cholesky of symmetric 2x2 matrix
   const double b2 = a12*a12/a11, c2= a22-b2;
   
-  if ((a11<0) | (c2<0))
-    return 1; // Not positive def.
+  if (!(a11 > 0) || !(c2 >= 0))
+    return 1; // Not positive def. (negation so NaN also fails)
   
   out[0] = sqrt(a11);
   out[1] = 0.0;
@@ -79,8 +79,8 @@ static inline int cholesky33(const double a11, const double a12, const double a1
     tau = a23-a13*a12*inv11,
     mu = a33 - a13*a13 *inv11 - tau*tau*inv_r;
 
-  if ((a11<=0) | (r<=0) | (mu<=0))
-    return 1;
+  if (!(a11 > 0) || !(r > 0) || !(mu > 0))
+    return 1; // Not positive def. (negation so NaN also fails)
 
   out[0] = sqrt(a11);
   out[4] = sqrt(r);
@@ -122,30 +122,69 @@ int cholesky(const int N, const int M, const double *restrict matrices, double *
   return 0;
 }
 
+/* Failure kinds for state_space (written to *fail_kind) */
+#define SS_NONFINITE 1   /* non-finite covariance or cross-covariance */
+#define SS_COV_NOT_PD 2  /* covariance i-1 not invertible (det <= 0) */
+#define SS_INNOV_NOT_PD 3 /* innovation matrix not positive definite */
+
+static int all_finite(const int n, const double *restrict x)
+{
+  for (int i=0;i<n;++i)
+    if (!isfinite(x[i]))
+      return 0;
+  return 1;
+}
+
 int state_space(const int N, const int M, 
 		const double *restrict cross_cov, const double *restrict cov, 
-		double *restrict innov, double *restrict trans)
+		double *restrict innov, double *restrict trans, int *restrict fail_kind)
 {
   /*
-    Construct the innovation and transition matrices in the 2x2 case
+    Construct the innovation and transition matrices in the 2x2 and 3x3 cases
+
+    returns 0 on success, -1 if M unsupported, or i+1 if it failed at point i
+    (i=0 the Cholesky of cov[0], otherwise the step from point i-1 to i, using
+    cov[i-1], cov[i] and cross_cov[i-1]), with *fail_kind set to one of the
+    SS_* values above.
    */
+  const int MM = M*M;
+  *fail_kind = 0;
+  if ((M!=2) && (M!=3))
+    return -1;
+
+  if (!all_finite(MM, cov))
+    {
+      *fail_kind = SS_NONFINITE;
+      return 1;
+    }
+
   if (M==2)
     {
       // First innovation matrix is just copy of cov
       if (cholesky22(cov[0], cov[1], cov[3], innov))
-	return 1;
+	{
+	  *fail_kind = SS_INNOV_NOT_PD;
+	  return 1;
+	}
 
       innov += 4; 
 
       for (int i=1;i<N;++i, cross_cov+=4, innov+=4, trans+=4)
 	{
-
+	  if (!all_finite(4, cov+4) || !all_finite(4, cross_cov))
+	    {
+	      *fail_kind = SS_NONFINITE;
+	      return i+1;
+	    }
 	  
 	  const double cov11=cov[0], cov12=cov[1], cov22=cov[3];
 	
 	  const double det = cov11*cov22 - cov12*cov12;
-	  if (det==0)
-	    return i+1; // Couldnt invert matrix i
+	  if (!(det > 0))
+	    {
+	      *fail_kind = SS_COV_NOT_PD;
+	      return i+1; // Couldnt invert matrix i-1
+	    }
 	  const double inv_det = 1.0/det;
 	  // Inverse of covariance i
 	  const double icov11 = cov22*inv_det,
@@ -169,7 +208,10 @@ int state_space(const int N, const int M,
 
 	  // innov = cholesky(BB)
 	  if (cholesky22(bb11, bb12, bb22, innov))
-	    return i+1; // Not positive def.
+	    {
+	      *fail_kind = SS_INNOV_NOT_PD;
+	      return i+1; // Not positive def.
+	    }
 
 	}
       }
@@ -177,13 +219,20 @@ int state_space(const int N, const int M,
     {
       // First innovation matrix is just copy of cov
       if (cholesky33(cov[0], cov[1], cov[2], cov[4], cov[5], cov[8], innov))
-	return 1;
+	{
+	  *fail_kind = SS_INNOV_NOT_PD;
+	  return 1;
+	}
 
       innov += 9; 
 
       for (int i=1;i<N;++i, cross_cov+=9, innov+=9, trans+=9)
 	{
-
+	  if (!all_finite(9, cov+9) || !all_finite(9, cross_cov))
+	    {
+	      *fail_kind = SS_NONFINITE;
+	      return i+1;
+	    }
 	  
 	  const double cov11=cov[0], cov12=cov[1], cov13=cov[2],
 	    cov22=cov[4], cov23=cov[5], cov33=cov[8];
@@ -194,8 +243,11 @@ int state_space(const int N, const int M,
 	  u2 = cov23*cov13 - cov33*cov12,
 	  u3 = cov23*cov12 - cov22*cov13;
 	const double det = cov11*u1 + cov12*u2 + cov13*u3;
-	if (det==0)
-	  return i+1; // Couldnt invert matrix i
+	if (!(det > 0))
+	  {
+	    *fail_kind = SS_COV_NOT_PD;
+	    return i+1; // Couldnt invert matrix i-1
+	  }
 	const double inv_det = 1.0/det;
 	
 	const double icov11 = inv_det * u1,
@@ -234,7 +286,10 @@ int state_space(const int N, const int M,
 
 	  // innov = cholesky(BB)
 	  if (cholesky33(bb11, bb12, bb13, bb22, bb23, bb33, innov))
-	    return i+1; // Not positive def.
+	    {
+	      *fail_kind = SS_INNOV_NOT_PD;
+	      return i+1; // Not positive def.
+	    }
 
 	}
       }
