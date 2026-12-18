@@ -201,7 +201,7 @@ def unpack_coeffs(trans_packed, innov_packed, nz, nphi, log=None):
     return trans_matrix, innov_matrix
 
 
-def build_filter(nz, nphi, coeffs, dtype=float64, log=None):
+def build_filter(nz, nphi, coeffs, dtype=float64, log=None, truncate_poles=False):
     """ 
     Construct an EquatorialSphereFilter for the pseudo-Markov process on the iso-latitude
     grid with points equidistant in theta and phi.
@@ -209,12 +209,13 @@ def build_filter(nz, nphi, coeffs, dtype=float64, log=None):
     nz     - the number of theta points, theta = (2i+1)/(2pi nz)
     nphi   - the number phi points, {2 pi i / nphi : for i in [0,1, ... nphi-1]}
     coeffs - coefficients of the pseudo-Markov process
+    truncate_poles - set modes m >= nphi sin(theta) to zero (see gm_walkz)
 
     returns 
     sf - an instance of SphereFilter
     """
 
-    trans, innovs = gm_walkz(nz, nphi//2+1, coeffs, dtype, log)
+    trans, innovs = gm_walkz(nz, nphi//2+1, coeffs, dtype, log, truncate_poles)
     if log is not None:
         print('Reshaping', file=log)
     # making new shape:

@@ -2,7 +2,7 @@
 Build the coefficients for conditional sampling, e.g. g_m(z1) | g_m(z_1)
 """
 from __future__ import print_function, division, unicode_literals, absolute_import
-from numpy import float64, arange, pi, cos, sin, empty, transpose, isfinite, \
+from numpy import float64, arange, pi, cos, sin, empty, zeros, transpose, isfinite, \
     dot, expand_dims
 from time import time
 from numpy.linalg import cholesky, inv, LinAlgError, det, eigvalsh
@@ -108,13 +108,18 @@ def _log_state_space_failure(err, m, z_pts, cov, cross_cov, msize, log=None):
             T = np.dot(cross_cov[i-1], inv(C0))
             describe('Innovation matrix (cov[%d] - T cross^T)' % i, C1 - np.dot(T, cross_cov[i-1].T))
 
-def gm_walkz(nz, msize, coeffs, dtype=float64, log=None):
+def gm_walkz(nz, msize, coeffs, dtype=float64, log=None, truncate_poles=False):
     """ 
     construct a filter for mode m as it walks down z in zpts, i.e.
     X[0] =             Q[0] W[0]
     X[1] = F[0] X[0] + Q[1] W[1]
     X[2] = F[1] X[1] + Q[2] W[2]
     etc.
+
+    truncate_poles - if True, mode m is only walked while m < nphi sin(theta)
+                     (nphi = 2 msize - 2), with zero F and Q (i.e. zero
+                     amplitude) closer to the poles. This avoids the tiny
+                     covariances of high m near the poles.
     """
 
     M = len(coeffs)-1
@@ -130,8 +135,8 @@ def gm_walkz(nz, msize, coeffs, dtype=float64, log=None):
     t0 = t_start
 
     # space to store all these matrices
-    innovs = empty((msize,len(z_pts),M,M), dtype=dtype) 
-    trans  = empty((msize,len(z_pts)-1,M,M), dtype=dtype) 
+    innovs = zeros((msize,len(z_pts),M,M), dtype=dtype) 
+    trans  = zeros((msize,len(z_pts)-1,M,M), dtype=dtype) 
 
     t0 = time()
     cov_all, cross_all = cov_covar(z_pts, msize-1, coeffs, log)
@@ -144,8 +149,10 @@ def gm_walkz(nz, msize, coeffs, dtype=float64, log=None):
     for m in range(msize):
 
         # Arrange the arrays so we can use numpy to simultaneously do the state-space transitions
-        cov = cov_all[m]
-        cross_cov = cross_all[m] 
+        # Number of z points walked (sin_t decreases towards the pole)
+        n = (sin_t * (2*msize-2) > m).sum() if truncate_poles else len(z_pts)
+        cov = cov_all[m,:n]
+        cross_cov = cross_all[m,:n-1]
 
         try:
             tran, innov = _state_space_innovations_all(cov, cross_cov)
@@ -153,8 +160,8 @@ def gm_walkz(nz, msize, coeffs, dtype=float64, log=None):
             # C code tells us which step failed and why
             _log_state_space_failure(err, m, z_pts, cov, cross_cov, msize, log)
             raise
-        innovs[m] = innov
-        trans[m] = tran
+        innovs[m,:n] = innov
+        trans[m,:n-1] = tran
 
         check = isfinite(innovs[m]).all() and isfinite(trans[m]).all()
         if not check:

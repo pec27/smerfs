@@ -53,3 +53,21 @@ def test_overflow_raises():
     k = 3e4 # roots at -k, -2k
     with pytest.raises(Exception, match='hypergeometric'):
         cov_covar(_zpts(512), 2, (1.0, 1.5/k, 0.5/k**2))
+
+def test_truncate_poles():
+    """
+    Third order process (three conical roots) fails the Cholesky near the
+    poles at high m, but succeeds when modes m >= nphi sin(theta) are dropped
+    """
+    roots = (-1e4, -1.5e4, -2e4)
+    coeffs = tuple(np.poly(roots)[::-1] / np.prod(-np.array(roots)))
+    nz, msize = 1024, 1025
+    with pytest.raises(np.linalg.LinAlgError):
+        gm_walkz(nz, msize, coeffs)
+    trans, innovs = gm_walkz(nz, msize, coeffs, truncate_poles=True)
+    # Mode m walked only while m < nphi sin(theta), zero after
+    sin_t = np.sin((np.arange(nz//2+1)[::-1]+0.5) * (np.pi/nz))
+    for m in (0, 300, 1024):
+        n = (sin_t * (2*msize-2) > m).sum()
+        assert (innovs[m, :n, 0, 0] > 0).all()
+        assert not innovs[m, n:].any() and not trans[m, n-1:].any()
