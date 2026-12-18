@@ -38,9 +38,19 @@ def initlib():
 
     # Conical case of the above, l = -1/2 + i tau (real output)
     # int hyp2f1_conical(const double tau, const int m, const int nz, const double *zvals, double *out)
-    func = _libsmerfs.hyp2f1_conical
+    # and its scaled version (same arguments)
+    for func in (_libsmerfs.hyp2f1_conical, _libsmerfs.hyp2f1_conical_scaled):
+        func.restype = ctypes.c_int
+        func.argtypes = [ctypes.c_double, ctypes.c_int, ctypes.c_int, ndpointer(ctypes.c_double, flags=c_contig), ndpointer(float64, flags=c_contig)]
+
+    # Conical (real) version of update_cov
+    # int update_cov_conical(const int m_max, const int N, const int M, const double a, const double tau,
+    #     const double *F, const double *Hs, const double *tau_power, const double *eta_ratio2,
+    #     double *cov, double *cross_cov)
+    func = _libsmerfs.update_cov_conical
     func.restype = ctypes.c_int
-    func.argtypes = [ctypes.c_double, ctypes.c_int, ctypes.c_int, ndpointer(ctypes.c_double, flags=c_contig), ndpointer(float64, flags=c_contig)]
+    func.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_double, ctypes.c_double] + \
+        [ndpointer(float64, flags=c_contig)]*6
 
     # Invert many small symmetric matrices
     # int inverse(const int N, const int M, const double *restrict matrices, double *restrict out)
@@ -155,6 +165,19 @@ def update_cov(tau_power, eta_ratio, norm, llp1, F, H, cov, cross_cov):
     assert(res==0)
     return cov, cross_cov
 
+def update_cov_conical(tau_power, eta_ratio, a, tau, F, Hs, cov, cross_cov):
+    """ As update_cov for a real (conical) root, see update_cov_conical in cov.c """
+    nz,M = cov.shape[1:3]
+    m_max = cov.shape[0]-1
+    assert(F.shape==Hs.shape==(m_max+M+1, nz))
+    assert(cross_cov.shape==(m_max+1,nz-1, M,M))
+
+    lib = initlib()
+    args = [require(v, dtype=float64, requirements=[c_contig]) for v in (F, Hs, tau_power, eta_ratio)]
+    res = lib.update_cov_conical(m_max, nz, M, float(a), float(tau), *(args + [cov, cross_cov]))
+    assert(res==0)
+    return cov, cross_cov
+
 def inv_sym(matrices):
     """
     Inverse of many small symmetric matrices
@@ -227,7 +250,7 @@ def chyp_c(llp1, m, z):
 
     return out
 
-def hyp2f1_conical(tau, m, z):
+def hyp2f1_conical(tau, m, z, scaled=False):
     """
     Calculates the Gauss hypergeometric function for the conical case
     lam = -1/2 + i tau,
@@ -237,9 +260,13 @@ def hyp2f1_conical(tau, m, z):
 
     with arguments
 
-    tau  - real scalar
-    m    - nonnegative integer
-    z    - array of reals in [0, 1)
+    tau    - real scalar
+    m      - nonnegative integer
+    z      - array of reals in [0, 1)
+    scaled - if True, divide by S_m = m!^2 / |gamma(m+1/2+i tau)|^2, i.e. m
+             times the value at z=1 for m>0, and cosh(pi tau)/pi for m=0. The
+             result is at most 1/m (~log(1/(1-z)) for m=0) and does not
+             overflow at large tau
 
     and returns array of results (float64) of the same size as z. Raises
     an exception for z outside [0, 1) or a non-finite result. This is
@@ -253,13 +280,15 @@ def hyp2f1_conical(tau, m, z):
             (tau <~ 30) to ~1e-10 (tau ~ 100), worst for small m near
             z = 1 - 10/tau^2 where it switches between methods.
             Overflows for tau >~ 226 as z -> 1 (F ~ exp(pi tau)), later for
-            smaller z, e.g. tau >~ 450 at z = 0.5.
+            smaller z, e.g. tau >~ 450 at z = 0.5. The scaled version does
+            not overflow.
     """
     lib = initlib()
     z = require(z, dtype=float64, requirements=[c_contig]) # not allowed array slices etc
 
     out = empty(z.size, dtype=float64)
-    res = lib.hyp2f1_conical(float(tau), m, z.size, z, out)
+    func = lib.hyp2f1_conical_scaled if scaled else lib.hyp2f1_conical
+    res = func(float(tau), m, z.size, z, out)
     if res != 0:
         raise Exception('libsmerfs could not calculate hypergeometric function!')
 

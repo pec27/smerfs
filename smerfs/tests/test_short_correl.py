@@ -43,14 +43,34 @@ def test_cross_cov_sums_to_analytic():
     print('max abs diff / C(1)', err)
     assert err < 1e-9
 
+def test_cross_cov_02deg():
+    """
+    As test_cross_cov_sums_to_analytic for a 0.2 degree correlation length
+    (tau ~ 300, 424, where cosh(pi tau) overflows, so needs the scaled H)
+    """
+    coeffs = tuple(np.poly([-9e4, -1.8e5])[::-1] / (9e4*1.8e5))
+    theta = np.radians([90, 89.9, 5, 4.97, 0.5, 0.49])
+    m_max = 12000
+    cov, cross_cov = cov_covar(np.cos(theta), m_max, coeffs)
+    weight = np.full(m_max+1, 2.0) # +m and -m
+    weight[0] = 1.0
+    total = np.dot(weight, cross_cov[:,:,0,0])
+    expected = analytic_cov(coeffs, np.cos(np.diff(theta)))
+    err = np.max(np.abs(total - expected)) / analytic_cov(coeffs, np.array([1.0]))[0]
+    print('max abs diff / C(1)', err)
+    assert err < 1e-9
+
 def test_filter_builds():
     """ State space decomposition succeeds (checks for non-finite values itself) """
     for nz in (16, 64, 256, 1024):
         gm_walkz(nz, 129, COEFFS)
 
 def test_overflow_raises():
-    """ Too short a correlation length (tau ~ 245) raises rather than returns garbage """
-    k = 3e4 # roots at -k, -2k
+    """
+    Too short a correlation length raises rather than returns garbage. With H
+    scaled this is tau >~ 450, from F ~ exp(pi tau/2) at the equator (tau ~ 632 here)
+    """
+    k = 2e5 # roots at -k, -2k
     with pytest.raises(Exception, match='hypergeometric'):
         cov_covar(_zpts(512), 2, (1.0, 1.5/k, 0.5/k**2))
 

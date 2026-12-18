@@ -108,3 +108,33 @@ def test_conical_tau100_near_one():
         err = np.max(np.abs(f - ref) / np.abs(ref))
         print('tau=%.0f m=%d max rel err vs mpmath %.2e' % (TAU_LARGE, m, err))
         assert err < 2e-10 # worst ~1e-10 at the switch for m=0
+
+def _log_scale(tau, m):
+    """ log S_m for the scaled function, log(m!^2/|gamma(m+1/2+i tau)|^2) """
+    from scipy.special import gammaln, loggamma
+    return 2*gammaln(m+1) - 2*loggamma(m + 0.5 + 1j*tau).real
+
+def test_conical_scaled():
+    """ Scaled = unscaled / S_m, where both are representable (tau <~ 200) """
+    z = np.array([0.0, 0.3, 0.5, 0.8, 0.95, 0.99, 0.999, 0.99999])
+    for tau in (10.0, 100.0, 200.0):
+        for m in (0, 1, 3, 30, 300, 2000):
+            f = hyp2f1_conical(tau, m, z, scaled=True)
+            g = hyp2f1_conical(tau, m, z) * np.exp(-_log_scale(tau, m))
+            err = np.max(np.abs(f - g) / np.abs(g))
+            print('tau=%g m=%d max rel diff %.1e' % (tau, m, err))
+            assert err < 3e-10
+
+def test_conical_scaled_mpmath():
+    """ Scaled function at large tau (unscaled overflows), for z in [1/2,1) as used by cov_covar """
+    mp = pytest.importorskip('mpmath')
+    z = np.array([0.5, 0.8, 0.99, 0.99999])
+    tau = 424.0
+    T = mp.mpf(tau)
+    for m in (0, 1, 30, 2000):
+        f = hyp2f1_conical(tau, m, z, scaled=True)
+        ls = 2*mp.loggamma(m+1) - 2*mp.re(mp.loggamma(m + 0.5 + 1j*T))
+        ref = np.array([float(mp.re(mp.hyp2f1(0.5 - 1j*T, 0.5 + 1j*T, 1 + m, mp.mpf(v))) * mp.exp(-ls)) for v in z])
+        err = np.max(np.abs(f - ref) / np.abs(ref))
+        print('tau=%g m=%d max rel err %.1e' % (tau, m, err))
+        assert err < 1e-9

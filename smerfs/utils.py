@@ -45,7 +45,7 @@ def analytic_cov(coeffs, cos_mu):
 
     (i.e. Legendre functions P_lam_i(-cos(mu))), with no truncation in l. Real
     roots k_i < -1/4 are conical (lam_i = -1/2 + i tau_i) and use
-    hyp2f1_conical, so tau_i < 150 is required.
+    hyp2f1_conical (scaled, so with no overflow at large tau_i).
 
     At cos(mu) = 1 each term diverges like log(1-z), but for two or more
     roots Sum_i b_i = 0 and the limit is
@@ -70,9 +70,9 @@ def analytic_cov(coeffs, cos_mu):
         # below is still valid. A tolerance would wrongly send a genuinely
         # complex root (and its complex residue) to the real-tau path.
         if k_i.imag == 0 and k_i.real < -0.25:
-            # Conical, sin(pi lam) = -cosh(pi tau)
+            # Conical, sin(pi lam) = -cosh(pi tau). Scaled function (m=0) is F pi/cosh(pi tau)
             tau = sqrt(-0.25 - k_i.real)
-            f = -hyp2f1_conical(tau, 0, x_lt1) / cosh(pi * tau)
+            f = -hyp2f1_conical(tau, 0, x_lt1, scaled=True) / pi
         else:
             f = chyp_c(complex(k_i), 0, x_lt1) / sin(pi * lam)
 

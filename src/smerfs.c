@@ -92,7 +92,8 @@ static double complex gamma_ratio(const double complex l, const int m)
 }
 
 
-double complex hyp_lmz(const double complex l, const int m, const double z, const double complex gamma_ratio0, const double complex psi0)
+double complex hyp_lmz(const double complex l, const int m, const double z, const double complex gamma_ratio0, const double complex psi0,
+		      const double complex log_poch0)
 {
   /*
     Hypergeometric function  F(-l, l+1, 1+m,z) for large z (0.5<z<1)
@@ -105,6 +106,10 @@ double complex hyp_lmz(const double complex l, const int m, const double z, cons
     gamma_ratio0 := gamma(m+1) * gamma(m) / gamma(m-l) / gamma(m+l+1) 
 
     psi0 := psi(1) + psi(1+m) - psi(m-l) -  psi(m+l+1) 
+
+    log_poch0 := log(-sin(pi l)/pi) (Euler's reflection formula)
+
+    For a scaled result F exp(-S), pass gamma_ratio0 exp(-S) and log_poch0 - S
    */
 
 
@@ -133,9 +138,7 @@ double complex hyp_lmz(const double complex l, const int m, const double z, cons
 
   n=0; // Zero-th term
   psi_term = psi0 - log(s);
-  poch = -csin(PI * l) / PI; // Euler's reflection formula
-  if (m>0)
-    poch *= pow(s, m);
+  poch = cexp(log_poch0 + m*log(s)); // -sin(pi l)/pi * s^m, combined in log so scaling can cancel
   if (m&1)
     poch = -poch;
 
@@ -161,11 +164,64 @@ double complex hyp_lmz(const double complex l, const int m, const double z, cons
 #endif
       */
       res += term;
-      if ((fabs(creal(term)) < fabs(creal(res)) * EPS) && (fabs(cimag(term)) < fabs(cimag(res)) * EPS))
+      // <= so an exactly zero imaginary part also converges
+      if ((fabs(creal(term)) <= fabs(creal(res)) * EPS) && (fabs(cimag(term)) <= fabs(cimag(res)) * EPS))
 	return res;
     }
 #ifdef DEBUG
   printf("Too many iterations (%d) at z=%f in psi-function expansion\n",MAX_ITERATIONS, z);
+#endif
+  return res;
+}
+static double hyp_lmz_conical(const double ab, const int m, const double z, const double gamma_ratio0,
+			      const double psi0, const double log_poch0)
+{
+  /*
+    Real version of hyp_lmz for the conical case l = -1/2 + i tau, i.e.
+
+    F(1/2 - i tau, 1/2 + i tau; 1+m; z) for large z (0.5<z<1), AMS55 15.3.11
+
+    ab := -l(l+1) = 1/4 + tau^2
+    gamma_ratio0, psi0, log_poch0 as hyp_lmz (all real here), with the same
+    scaling convention.
+   */
+  const double s = 1-z;
+  double res = 0.0, term;
+  int n;
+
+  if (m>0)
+    {
+      // Finite sum, zeroth term gamma(m) gamma(1+m) / (gamma(a+m) gamma(b+m))
+      term = gamma_ratio0;
+      for (n=0; n<m; n++)
+	{
+	  res += term;
+	  if (fabs(term) < fabs(res) * EPS)
+	    break;
+	  term *= s * ((n+1.0)*n + ab) / ((n+1.0) * (n+1-m));
+	}
+    }
+
+  // Infinite series
+  double psi_term = psi0 - log(s);
+  double poch = exp(log_poch0 + m*log(s)); // -sin(pi l)/pi * s^m, combined in log so scaling can cancel
+  if (m&1)
+    poch = -poch;
+
+  term = poch * psi_term;
+  res += term;
+
+  for (n=1; n<MAX_ITERATIONS; n++)
+    {
+      poch *= ((m+n-1.0)*(m+n) + ab) * s / ((double)n*(n+m));
+      psi_term += (2.0*n+m)/((double)(n+m)*n) - (2.0*(n+m) - 1) / ((double)(n+m)*(n+m-1) + ab);
+      term = poch * psi_term;
+      res += term;
+      if (fabs(term) <= fabs(res) * EPS)
+	return res;
+    }
+#ifdef DEBUG
+  printf("Too many iterations (%d) at z=%f in conical psi-function expansion\n", MAX_ITERATIONS, z);
 #endif
   return res;
 }
@@ -252,6 +308,7 @@ int hyp_llp1(const double llp1_real, const double llp1_imag, const int m, const 
   const double complex gamma_ratio0 = m>0 ? gamma_ratio(l,m) : 0.0; // NB gamma ratio unused (below) for m==0
 
   psi0 = cpsi(1) + cpsi(1+m) - cpsi(m-l) -  cpsi(m+l+1);
+  const double complex log_poch0 = clog(-csin(PI * l) / PI);
 
   for (i=0; i<nz; ++i)
     {
@@ -264,7 +321,7 @@ int hyp_llp1(const double llp1_real, const double llp1_imag, const int m, const 
       else
 	{
 	  // Psi series expansion when z close to 1
-	  out[i] = hyp_lmz(l, m, zvals[i], gamma_ratio0, psi0);
+	  out[i] = hyp_lmz(l, m, zvals[i], gamma_ratio0, psi0, log_poch0);
 #ifdef DEBUG
 	  if (!used_psi)
 	    {
@@ -286,30 +343,34 @@ int hyp_llp1(const double llp1_real, const double llp1_imag, const int m, const 
 */
 #define CONICAL_PSI_MAX 10.0
 
-static double hyp2f1_conical_direct(const double tau, const int m, const double z)
+static double hyp2f1_conical_direct(const double tau, const int m, const double z, double log_scale)
 {
  /*
 
     Return the value of the Gauss hypergeometric function (2F1) for the
-    conical case
+    conical case, times exp(-log_scale)
 
-    hyp2f1(1/2 - i tau, 1/2 + i tau, 1+m, z)
+    hyp2f1(1/2 - i tau, 1/2 + i tau, 1+m, z) exp(-log_scale)
 
     Using the series definition, in real arithmetic since
     (a+q)(b+q) = q(q+1) + 1/4 + tau^2 is real.
     tau - real
     m - an integer >= 0
     z - real value in [0,1)
+    log_scale - log of the scale to divide by (0 for none), updated here as
+                the sum is rescaled
 
     For z in [0,1) all terms are positive and their ratio tends to z, so the
     series always converges (no iteration limit needed), taking
-    ~ tau/sqrt(1-z) + 30/(1-z) terms.
+    ~ tau/sqrt(1-z) + 30/(1-z) terms. Being positive the sum can also be
+    rescaled as it grows, so only the result must be representable.
 
     Returns NAN for z outside [0,1) (or NaN), +inf on overflow.
  */
 
   const double ab = 0.25 + tau*tau;
-  double term, res;
+  const double RESCALE = 1e-250, LOG_RESCALE = 250*2.302585092994046; // -log(RESCALE)
+  double term, res; // result is res * exp(-log_scale)
   int q;
 
   if (!((z >= 0.0) && (z < 1.0)))
@@ -323,10 +384,86 @@ static double hyp2f1_conical_direct(const double tau, const int m, const double 
     term *= z * (((double)q*(q-1) + ab) / ((double)q*(m+q))); // double since q may exceed sqrt(INT_MAX)
     res += term;
     q++;
+    if (res > 1.0/RESCALE)
+      {
+	res *= RESCALE;
+	term *= RESCALE;
+	log_scale -= LOG_RESCALE;
+      }
   } while (term > res * EPS);
 
-  return res;
+  if (log_scale==0.0)
+    return res; // unscaled and never rescaled
+  return exp(log(res) - log_scale);
 
+}
+static double log_cosh(const double x)
+{
+  // log(cosh(x)) without overflow
+  const double ax = fabs(x);
+  return ax + log1p(exp(-2*ax)) - log(2.0);
+}
+static int conical(const double tau, const int m, const int nz, const double *zvals, double *out, const int scaled)
+{
+  /*
+    Implementation of hyp2f1_conical (scaled=0) and hyp2f1_conical_scaled (scaled=1)
+   */
+  int i;
+  const double llp1 = -(0.25 + tau*tau);
+  const double complex l = -0.5 + I * fabs(tau);
+
+  // Check the domain first (also rejects NaN)
+  for (i=0; i<nz; ++i)
+    if (!((zvals[i] >= 0.0) && (zvals[i] < 1.0)))
+      return 1;
+
+  // Above this we use the psi-expansion (unless tau is large, see CONICAL_PSI_MAX below).
+  const double zcrit = 0.75; 
+
+  // Cache some values for use with hyp_lmz_conical.
+  // -sin(pi l)/pi = cosh(pi tau)/pi, and for m>0
+  // gamma_ratio0 = m! (m-1)! / |gamma(m+1/2+i tau)|^2 = F(z=1) = S_m / m
+  // where S_m = m!^2 / |gamma(m+1/2+i tau)|^2 (the scale for scaled=1), using
+  // |gamma(m+1/2+i tau)|^2 = pi/cosh(pi tau) prod_{n=1}^m ((n-1/2)^2 + tau^2), i.e.
+  // S_m = cosh(pi tau)/pi / R_m with R_m = prod_{n=1}^m ((n-1/2)^2 + tau^2)/n^2.
+  // log R_m is summed as log1p's, accurate even when its factors are ~1 (n >> tau)
+  double log_R = 0.0;
+  for (int n=1;n<=m;++n)
+    log_R += log1p((tau*tau + 0.25 - n) / ((double)n*n));
+  const double log_S = log_cosh(PI*tau) - log(PI) - log_R;
+
+  double log_scale, log_poch0, gamma_ratio0 = 0.0; // NB gamma_ratio0 unused (below) for m==0
+  if (scaled)
+    {
+      // Divide by S_m, so gamma_ratio0 -> 1/m and cosh(pi tau) cancels in log_poch0
+      log_scale = log_S;
+      log_poch0 = log_R; // log(cosh(pi tau)/pi / S_m)
+      if (m>0)
+	gamma_ratio0 = 1.0/m;
+    }
+  else
+    {
+      log_scale = 0.0;
+      log_poch0 = log_cosh(PI*tau) - log(PI);
+      if (m>0)
+	gamma_ratio0 = exp(log_S) / m; // overflows (and so fails below) for tau >~ 226
+    }
+
+  // psi(1) + psi(1+m) - psi(m-l) - psi(m+l+1), real since m-l, m+l+1 are conjugate
+  const double psi0 = creal(cpsi(1) + cpsi(1+m) - cpsi(m-l) -  cpsi(m+l+1));
+
+  for (i=0; i<nz; ++i)
+    {
+      if ((zvals[i] < zcrit) || (tau*tau*(1.0-zvals[i]) > CONICAL_PSI_MAX))
+	out[i] = hyp2f1_conical_direct(tau, m, zvals[i], log_scale); // Series definition (all terms positive)
+      else
+	out[i] = hyp_lmz_conical(-llp1, m, zvals[i], gamma_ratio0, psi0, log_poch0); // Psi series expansion when z close to 1
+
+      if (!isfinite(out[i]))
+	return 1;
+    }
+
+  return 0;
 }
 int hyp2f1_conical(const double tau, const int m, const int nz, const double *zvals, double *out)
 {
@@ -339,9 +476,8 @@ int hyp2f1_conical(const double tau, const int m, const int nz, const double *zv
     which is real for real tau and z (the upper parameters are conjugate).
     Same method as hyp_llp1 with l(l+1) = -(1/4 + tau^2), except the psi
     expansion is also restricted to tau^2 (1-z) < CONICAL_PSI_MAX. The series
-    is done in real arithmetic (hyp2f1_conical_direct), and for the psi
-    expansion only the real part is kept (the imaginary part is rounding
-    error only).
+    and psi expansion are done in real arithmetic (hyp2f1_conical_direct and
+    hyp_lmz_conical).
 
     tau - a real scalar
     m - an integer >= 0
@@ -351,35 +487,18 @@ int hyp2f1_conical(const double tau, const int m, const int nz, const double *zv
     return 0 on success, 1 on failure (z outside [0,1), or a non-finite
     result e.g. overflow for tau >~ 226 as z -> 1)
    */
-  int i;
-  const double llp1 = -(0.25 + tau*tau);
-  const double complex l = -0.5 + I * fabs(tau);
+  return conical(tau, m, nz, zvals, out, 0);
+}
+int hyp2f1_conical_scaled(const double tau, const int m, const int nz, const double *zvals, double *out)
+{
+  /*
+    As hyp2f1_conical, but divided by
 
-  // Check the domain first (also rejects NaN)
-  for (i=0; i<nz; ++i)
-    if (!((zvals[i] >= 0.0) && (zvals[i] < 1.0)))
-      return 1;
+    S_m = m!^2 / |gamma(m+1/2+i tau)|^2 = pi m!^2 / (cosh(pi tau) prod_{k<m} ((k+1/2)^2 + tau^2))
 
-  const double alpha = (m+1)*(m+1)/fabs(llp1); // Determines ratio of coefficients
-  double zcrit = 1.0 - 0.125*alpha; // When to turnover to psi-expansion
-  if (alpha>10) zcrit=0.99;
-  if (zcrit>0.99) zcrit=0.99;
-  if (zcrit<0.75) zcrit = 0.75;
-
-  // Cache some values for use with hyp_lmz
-  const double complex gamma_ratio0 = m>0 ? gamma_ratio(l,m) : 0.0; // NB gamma ratio unused (below) for m==0
-  const double complex psi0 = cpsi(1) + cpsi(1+m) - cpsi(m-l) -  cpsi(m+l+1);
-
-  for (i=0; i<nz; ++i)
-    {
-      if ((zvals[i] < zcrit) || (tau*tau*(1.0-zvals[i]) > CONICAL_PSI_MAX))
-	out[i] = hyp2f1_conical_direct(tau, m, zvals[i]); // Series definition (all terms positive)
-      else
-	out[i] = creal(hyp_lmz(l, m, zvals[i], gamma_ratio0, psi0)); // Psi series expansion when z close to 1
-
-      if (!isfinite(out[i]))
-	return 1;
-    }
-
-  return 0;
+    i.e. m times its value at z=1 for m>0, and cosh(pi tau)/pi for m=0 (where
+    it diverges as z->1). Hence the result is at most 1/m (~log(1/(1-z)) for
+    m=0), avoiding the overflow of cosh(pi tau) at large tau.
+   */
+  return conical(tau, m, nz, zvals, out, 1);
 }
