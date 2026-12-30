@@ -23,8 +23,9 @@ def test_conical_matches_chyp_c():
         err = np.max(np.abs(f - g) / np.abs(g))
         print('tau=%.2f m=%d max rel err vs chyp_c %.2e' % (tau, m, err))
         # Different switch points between direct series and psi expansion
-        # (hyp2f1_conical: z >= 0.75 and tau^2 (1-z) <= 10), each ~1e-10 accurate
-        assert err < 3e-10
+        # (hyp2f1_conical: z >= 0.75 and tau^2 (1-z) <= CONICAL_PSI_MAX); chyp_c
+        # (EPS = 1e-13, direct series up to z = 0.99) is the less accurate, ~2e-12
+        assert err < 1e-11
 
 def test_conical_domain():
     """ z outside [0,1) (or NaN), or overflow, raise rather than hang or return garbage """
@@ -74,7 +75,7 @@ def test_conical_mpmath():
         ref = np.array([float(mp.re(mp.hyp2f1(0.5 - 1j*tau, 0.5 + 1j*tau, 1 + m, z))) for z in ZPTS])
         err = np.max(np.abs(f - ref) / np.abs(ref))
         print('tau=%.2f m=%d max rel err vs mpmath %.2e' % (tau, m, err))
-        assert err < 3e-10 # worst ~1e-10 at the switch to the psi expansion (small m, tau ~ 10)
+        assert err < 1e-13 # worst ~1e-14 (small m, tau ~ 10)
 
 # Large tau (short correlation lengths), supported for tau < 150. F grows like ~exp(2 tau sqrt(z)),
 # reaching ~1e130 at tau=100
@@ -93,21 +94,21 @@ def test_conical_tau100_series():
         ref = _mpmath_conical(mp, TAU_LARGE, m, zpts)
         err = np.max(np.abs(f - ref) / np.abs(ref))
         print('tau=%.0f m=%d max rel err vs mpmath %.2e' % (TAU_LARGE, m, err))
-        assert err < 1e-11
+        assert err < 1e-12
 
 def test_conical_tau100_near_one():
     """
     tau=100 against mpmath for 0.75 <= z < 1, either side of the switch to
-    the psi-expansion at tau^2 (1-z) = 10, i.e. z = 0.999
+    the psi-expansion at tau^2 (1-z) = CONICAL_PSI_MAX = 2, i.e. z = 0.9998
     """
     mp = pytest.importorskip('mpmath')
-    zpts = np.array([0.76, 0.8, 0.85, 0.9, 0.95, 0.99, 0.998, 0.9989, 0.9991, 0.9999, 0.99999])
+    zpts = np.array([0.76, 0.8, 0.85, 0.9, 0.95, 0.99, 0.998, 0.999, 0.99979, 0.99981, 0.9999, 0.99999])
     for m in M_LARGE:
         f = hyp2f1_conical(TAU_LARGE, m, zpts)
         ref = _mpmath_conical(mp, TAU_LARGE, m, zpts)
         err = np.max(np.abs(f - ref) / np.abs(ref))
         print('tau=%.0f m=%d max rel err vs mpmath %.2e' % (TAU_LARGE, m, err))
-        assert err < 2e-10 # worst ~1e-10 at the switch for m=0
+        assert err < 1e-12 # worst ~1e-13
 
 def _log_scale(tau, m):
     """ log S_m for the scaled function, log(m!^2/|gamma(m+1/2+i tau)|^2) """
@@ -138,3 +139,24 @@ def test_conical_scaled_mpmath():
         err = np.max(np.abs(f - ref) / np.abs(ref))
         print('tau=%g m=%d max rel err %.1e' % (tau, m, err))
         assert err < 1e-9
+
+def test_conical_series_tail_near_one():
+    """
+    Direct series close to z=1 (s = tau^2 (1-z) above CONICAL_PSI_MAX), where
+    the terms decay slowly (ratio -> z): the stopping rule bounds the whole
+    tail, and the small terms are summed separately, else the error is
+    ~ EPS tau^2/s (was ~2e-9 at tau=424, s=10). Now limited by ~eps pi tau
+    from the scaling.
+    """
+    mp = pytest.importorskip('mpmath')
+    for tau in (100.0, 424.0):
+        T = mp.mpf(tau)
+        for m in (0, 1):
+            s = np.array([2.5, 5.0, 11.0, 15.0, 30.0])
+            z = 1 - s/tau**2
+            f = hyp2f1_conical(tau, m, z, scaled=True)
+            ls = 2*mp.loggamma(m+1) - 2*mp.re(mp.loggamma(m + mp.mpf(1)/2 + 1j*T))
+            ref = np.array([float(mp.re(mp.hyp2f1(0.5-1j*T, 0.5+1j*T, 1+m, mp.mpf(v))) * mp.exp(-ls)) for v in z])
+            err = np.max(np.abs(f - ref) / np.abs(ref))
+            print('tau=%g m=%d max rel err %.1e' % (tau, m, err))
+            assert err < 1e-12

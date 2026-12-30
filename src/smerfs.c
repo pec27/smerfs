@@ -14,6 +14,10 @@
 
 #define MAX_ITERATIONS 10000 /* same as scipy */
 #define EPS 1e-13
+
+//  Relative tolerance for the conical (real) series, which is close
+//  to machine precision.
+#define CONICAL_EPS 1e-16
 const double PI = 3.141592653589793;
 
 static double complex cpsi(const double complex z)
@@ -173,7 +177,8 @@ double complex hyp_lmz(const double complex l, const int m, const double z, cons
 #endif
   return res;
 }
-static double hyp_lmz_conical(const double ab, const int m, const double z, const double gamma_ratio0,
+
+static double hyp_conical_psi(const double ab, const int m, const double z, const double gamma_ratio0,
 			      const double psi0, const double log_poch0)
 {
   /*
@@ -196,7 +201,7 @@ static double hyp_lmz_conical(const double ab, const int m, const double z, cons
       for (n=0; n<m; n++)
 	{
 	  res += term;
-	  if (fabs(term) < fabs(res) * EPS)
+	  if (fabs(term) < fabs(res) * CONICAL_EPS)
 	    break;
 	  term *= s * ((n+1.0)*n + ab) / ((n+1.0) * (n+1-m));
 	}
@@ -217,7 +222,7 @@ static double hyp_lmz_conical(const double ab, const int m, const double z, cons
       psi_term += (2.0*n+m)/((double)(n+m)*n) - (2.0*(n+m) - 1) / ((double)(n+m)*(n+m-1) + ab);
       term = poch * psi_term;
       res += term;
-      if (fabs(term) <= fabs(res) * EPS)
+      if (fabs(term) <= fabs(res) * CONICAL_EPS)
 	return res;
     }
 #ifdef DEBUG
@@ -336,12 +341,29 @@ int hyp_llp1(const double llp1_real, const double llp1_imag, const int m, const 
   return 0;
 }
 /*
-  Conical case: only use the psi-expansion near z=1 if tau^2 (1-z) is below
-  this, otherwise its terms grow ~ (tau^2 (1-z))^n / n!^2 before converging
-  and the real part is lost to cancellation. The direct series has positive
-  terms (no cancellation) and needs ~30 tau^2/CONICAL_PSI_MAX terms here.
+  Conical case: for z >= 0.75 use the psi-expansion only if s = tau^2 (1-z)
+  is below this, otherwise the direct series.
+
+  The two errors move in opposite directions with s, so this is set near
+  where they cross (measured against mpmath, small m, tau = 30...424):
+
+  - psi-expansion: its terms grow ~ s^n / n!^2 before converging, to a
+    result of order log(1/s), so cancellation grows roughly exponentially
+    with s (~10x per +2 in s): ~1e-14 at s = 1, ~1e-13 at 2, ~2e-12 at 5,
+    ~1e-10 at 10 (tau = 424). Higher m are more accurate (the terms carry
+    an extra 1/(n+m)!), e.g. still ~1e-16 at s ~ 17 for m = 10.
+  - direct series: positive terms, so (with the tail summed separately, see
+    hyp2f1_conical_direct) only ~eps * pi tau from the scaling, i.e.
+    ~1e-13 at tau = 424, nearly independent of s. It needs
+    ~ tau^2 (1/sqrt(s) + 40/s) terms, ~4e6 (~7 ms) at tau = 424, s = 2.
+
+  The crossover is at s ~ 2 for tau from ~30 to ~400 (and ~2-3 at tau=30),
+  giving ~1e-13 or better everywhere. A larger value is cheaper but less
+  accurate: 5 gives ~2e-12, 10 gives ~1e-10 (tau = 424).
 */
-#define CONICAL_PSI_MAX 10.0
+#ifndef CONICAL_PSI_MAX
+#define CONICAL_PSI_MAX 2.0
+#endif
 
 static double hyp2f1_conical_direct(const double tau, const int m, const double z, double log_scale)
 {
@@ -380,17 +402,48 @@ static double hyp2f1_conical_direct(const double tau, const int m, const double 
   res = term;
   q = 1;
 
+  /*
+    Stop when a bound for the sum of remaining terms is less than CONICAL_EPS * current.
+
+    Note the term ratio z (q(q-1)+ab)/(q(m+q)) is above z only while it is still
+    decreasing (q < ab/(m+1)), and below z afterwards, so the later ratios
+    are all at most r = max(ratio, z), and the tail after this term is at
+    most term r/(1-r). (A test on the last term alone, as for the other
+    series, leaves a tail ~ term/(1-z), i.e. an error ~ EPS tau^2/s with
+    s = tau^2 (1-z), up to ~1e-9 relative at tau ~ 400.)
+  */
+  /*
+    Near z=1 the terms decay slowly (ratio -> z), so the many terms below
+    half an ulp of res would each be rounded away when added to it, losing
+    up to ~ (eps/2) / (1-z) of the sum, i.e. ~1e-16 tau^2/s with
+    s = tau^2 (1-z) (~1e-12 at tau = 424, s = 10; ~1e-10 at s = 0.1).
+    So terms below TAIL_FRAC of res go into a separate sum, tail, which
+    stays much smaller than res and keeps their precision. (Kahan summation
+    does as well, but at ~2x the cost, against ~1.1x for this.) The tail sum
+    itself reaches ~ TAIL_FRAC res / (1-z), i.e. ~ TAIL_FRAC tau^2 / s of
+    res, so this is accurate while that is << 1, as it is for
+    s > CONICAL_PSI_MAX (below which the psi-expansion is used near z=1).
+  */
+  const double TAIL_FRAC = 0x1p-24;
+  double r, tail = 0.0;
   do {
-    term *= z * (((double)q*(q-1) + ab) / ((double)q*(m+q))); // double since q may exceed sqrt(INT_MAX)
-    res += term;
+    const double ratio = z * (((double)q*(q-1) + ab) / ((double)q*(m+q))); // double since q may exceed sqrt(INT_MAX)
+    term *= ratio;
+    if (term < res * TAIL_FRAC)
+      tail += term;
+    else
+      res += term;
     q++;
     if (res > 1.0/RESCALE)
       {
 	res *= RESCALE;
 	term *= RESCALE;
+	tail *= RESCALE;
 	log_scale -= LOG_RESCALE;
       }
-  } while (term > res * EPS);
+    r = ratio > z ? ratio : z;
+  } while ((r >= 1.0) || (term * r > (res + tail) * CONICAL_EPS * (1.0 - r)));
+  res += tail;
 
   if (log_scale==0.0)
     return res; // unscaled and never rescaled
@@ -420,7 +473,7 @@ static int conical(const double tau, const int m, const int nz, const double *zv
   // Above this we use the psi-expansion (unless tau is large, see CONICAL_PSI_MAX below).
   const double zcrit = 0.75; 
 
-  // Cache some values for use with hyp_lmz_conical.
+  // Cache some values for use with hyp_conical_psi.
   // -sin(pi l)/pi = cosh(pi tau)/pi, and for m>0
   // gamma_ratio0 = m! (m-1)! / |gamma(m+1/2+i tau)|^2 = F(z=1) = S_m / m
   // where S_m = m!^2 / |gamma(m+1/2+i tau)|^2 (the scale for scaled=1), using
@@ -457,7 +510,7 @@ static int conical(const double tau, const int m, const int nz, const double *zv
       if ((zvals[i] < zcrit) || (tau*tau*(1.0-zvals[i]) > CONICAL_PSI_MAX))
 	out[i] = hyp2f1_conical_direct(tau, m, zvals[i], log_scale); // Series definition (all terms positive)
       else
-	out[i] = hyp_lmz_conical(-llp1, m, zvals[i], gamma_ratio0, psi0, log_poch0); // Psi series expansion when z close to 1
+	out[i] = hyp_conical_psi(-llp1, m, zvals[i], gamma_ratio0, psi0, log_poch0); // Psi series expansion when z close to 1
 
       if (!isfinite(out[i]))
 	return 1;
@@ -475,9 +528,9 @@ int hyp2f1_conical(const double tau, const int m, const int nz, const double *zv
 
     which is real for real tau and z (the upper parameters are conjugate).
     Same method as hyp_llp1 with l(l+1) = -(1/4 + tau^2), except the psi
-    expansion is also restricted to tau^2 (1-z) < CONICAL_PSI_MAX. The series
+    expansion is also restricted to tau^2 (1-z) <= CONICAL_PSI_MAX. The series
     and psi expansion are done in real arithmetic (hyp2f1_conical_direct and
-    hyp_lmz_conical).
+    hyp_conical_psi).
 
     tau - a real scalar
     m - an integer >= 0

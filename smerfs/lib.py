@@ -276,9 +276,12 @@ def hyp2f1_conical(tau, m, z, scaled=False):
     Notes - This is used in the evaluation of conical (Mehler) functions
             P^{-m}_{-1/2+i tau}, i.e. the Legendre functions for
             lam(lam+1) < -1/4
-            Supported for tau < 150, with relative accuracy ~1e-11
-            (tau <~ 30) to ~1e-10 (tau ~ 100), worst for small m near
-            z = 1 - 10/tau^2 where it switches between methods.
+            Relative accuracy (against mpmath) ~1e-14 (tau <~ 30), ~2e-13
+            (tau ~ 100), <~1e-12 (tau ~ 200-400, limited by ~eps pi tau
+            from the scaling). Uses the direct series, except for z >= 0.75
+            with tau^2 (1-z) <= CONICAL_PSI_MAX = 2 (psi-expansion); the
+            series then needs ~40 tau^2/(tau^2 (1-z)) terms, ~ms per value
+            at tau ~ 400 just above the switch.
             Overflows for tau >~ 226 as z -> 1 (F ~ exp(pi tau)), later for
             smaller z, e.g. tau >~ 450 at z = 0.5. The scaled version does
             not overflow.
